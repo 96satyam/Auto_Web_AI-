@@ -102,6 +102,7 @@ class AutomationAgents:
             ),
             agent=agent,
             expected_output=(
+                "The raw, unformatted text and data extracted from the web page as a result of the execution."
                 "A comprehensive summary including:\n"
                 "- Each action taken and its result\n"
                 "- Any errors encountered and how they were resolved\n"
