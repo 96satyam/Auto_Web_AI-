@@ -1,0 +1,9 @@
+"crewai[tools]" 
+fastapi 
+uvicorn 
+python-dotenv 
+pandas 
+requests
+
+tiktoken 
+tenacity

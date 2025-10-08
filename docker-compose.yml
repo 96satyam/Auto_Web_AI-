@@ -1,0 +1,24 @@
+# Specifies the version of the Docker Compose file format
+version: '3.8'
+
+# Defines the services (containers) that make up our application
+services:
+  # The backend service
+  backend:
+    # Tells Docker Compose to build the image from the 'backend' folder
+    build: ./backend
+    # Maps port 8000 on our host machine to port 8000 in the container
+    # This lets us access our FastAPI server from our browser
+    ports:
+      - "8000:8000"
+    # We will add more configuration here later (e.g., volumes)
+
+  # The frontend service
+  frontend:
+    # Tells Docker Compose to build the image from the 'frontend' folder
+    build: ./frontend
+    # Maps port 3000 on our host machine to port 3000 in the container
+    # This lets us access our React app
+    ports:
+      - "3000:3000"
+    # We will add more configuration here later
