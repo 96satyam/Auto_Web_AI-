@@ -2,53 +2,75 @@
 
 from crewai.tools import BaseTool
 from pydantic import BaseModel, Field
-from typing import Type, Optional
+from typing import Type
 import asyncio
 import os
+import nest_asyncio
+
+# Allow nested event loops
+nest_asyncio.apply()
 
 
 class StagehandManager:
     """Manages Stagehand instance configuration."""
     
-    @staticmethod
-    def get_stagehand_config():
-        """Get Stagehand configuration from environment."""
-        # Stagehand only accepts 'LOCAL' or 'BROWSERBASE' for env
-        env = os.getenv("STAGEHAND_ENV", "LOCAL")
-        if env not in ["LOCAL", "BROWSERBASE"]:
-            env = "LOCAL"  # Default to LOCAL if invalid value
+    _stagehand = None
+    _loop = None
+    
+    @classmethod
+    def get_or_create_loop(cls):
+        """Get or create the event loop."""
+        if cls._loop is None or cls._loop.is_closed():
+            try:
+                cls._loop = asyncio.get_event_loop()
+            except RuntimeError:
+                cls._loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(cls._loop)
+        return cls._loop
+    
+    @classmethod
+    async def get_stagehand(cls):
+        """Get or create a Stagehand instance."""
+        if cls._stagehand is None:
+            from stagehand import Stagehand, StagehandConfig
+            
+            env = os.getenv("STAGEHAND_ENV", "LOCAL")
+            if env not in ["LOCAL", "BROWSERBASE"]:
+                env = "LOCAL"
+            
+            headless = os.getenv("STAGEHAND_HEADLESS", "false").lower() == "true"
+            
+            # Create config
+            config = StagehandConfig(
+                env=env,
+                headless=headless,
+                model_api_key=os.getenv("OPENAI_API_KEY"),
+            )
+            
+            cls._stagehand = Stagehand(config)
+            # Initialize the stagehand instance
+            await cls._stagehand.init()
+            print(f"✅ Stagehand initialized in {env} mode")
         
-        return {
-            "env": env,
-            "api_key": os.getenv("STAGEHAND_API_KEY"),
-            "headless": os.getenv("STAGEHAND_HEADLESS", "false").lower() == "true"
-        }
-
-
-# Shared Stagehand session manager
-_stagehand_instance = None
-
-
-async def get_stagehand():
-    """Get or create a Stagehand instance."""
-    global _stagehand_instance
-    if _stagehand_instance is None:
-        from stagehand import Stagehand
-        config = StagehandManager.get_stagehand_config()
-        _stagehand_instance = Stagehand(
-            env=config["env"],
-            headless=config["headless"]
-        )
-        await _stagehand_instance.__aenter__()
-    return _stagehand_instance
-
-
-async def cleanup_stagehand():
-    """Cleanup Stagehand instance."""
-    global _stagehand_instance
-    if _stagehand_instance is not None:
-        await _stagehand_instance.__aexit__(None, None, None)
-        _stagehand_instance = None
+        return cls._stagehand
+    
+    @classmethod
+    def run_async(cls, coro):
+        """Run an async coroutine in the managed event loop."""
+        loop = cls.get_or_create_loop()
+        if loop.is_running():
+            # If loop is already running, create a task
+            return loop.create_task(coro)
+        else:
+            # If loop is not running, run until complete
+            return loop.run_until_complete(coro)
+    
+    @classmethod
+    async def cleanup(cls):
+        """Cleanup Stagehand instance."""
+        if cls._stagehand is not None:
+            await cls._stagehand.close()
+            cls._stagehand = None
 
 
 class NavigateToolInput(BaseModel):
@@ -65,12 +87,15 @@ class NavigateTool(BaseTool):
         """Navigate to the specified URL."""
         try:
             async def navigate():
-                stagehand = await get_stagehand()
+                stagehand = await StagehandManager.get_stagehand()
                 page = stagehand.page
+                if page is None:
+                    return "Error: Browser page is not initialized"
                 await page.goto(url, wait_until="domcontentloaded")
+                await asyncio.sleep(1)
                 return f"Successfully navigated to {url}"
             
-            return asyncio.run(navigate())
+            return StagehandManager.run_async(navigate())
         except Exception as e:
             return f"Error navigating to {url}: {str(e)}"
 
@@ -92,11 +117,15 @@ class ClickTool(BaseTool):
         """Click the specified element."""
         try:
             async def click():
-                stagehand = await get_stagehand()
-                await stagehand.act(f"click on {element_description}")
-                return f"Successfully clicked: {element_description}"
+                stagehand = await StagehandManager.get_stagehand()
+                page = stagehand.page
+                if page is None:
+                    return "Error: Browser page is not initialized"
+                result = await page.act(f"click on {element_description}")
+                await asyncio.sleep(0.5)
+                return f"Successfully clicked: {element_description}\nResult: {result}"
             
-            return asyncio.run(click())
+            return StagehandManager.run_async(click())
         except Exception as e:
             return f"Error clicking element '{element_description}': {str(e)}"
 
@@ -118,11 +147,14 @@ class ExtractTool(BaseTool):
         """Extract information based on the instruction."""
         try:
             async def extract():
-                stagehand = await get_stagehand()
-                result = await stagehand.extract(instruction)
+                stagehand = await StagehandManager.get_stagehand()
+                page = stagehand.page
+                if page is None:
+                    return "Error: Browser page is not initialized"
+                result = await page.extract(instruction)
                 return str(result)
             
-            return asyncio.run(extract())
+            return StagehandManager.run_async(extract())
         except Exception as e:
             return f"Error extracting information: {str(e)}"
 
@@ -145,13 +177,15 @@ class TypeTool(BaseTool):
         """Type text into the specified element."""
         try:
             async def type_text():
-                stagehand = await get_stagehand()
-                await stagehand.act(f"type '{text}' into {element_description}")
-                # Small delay to ensure text is entered
+                stagehand = await StagehandManager.get_stagehand()
+                page = stagehand.page
+                if page is None:
+                    return "Error: Browser page is not initialized"
+                result = await page.act(f"type '{text}' into {element_description}")
                 await asyncio.sleep(0.5)
-                return f"Successfully typed '{text}' into {element_description}"
+                return f"Successfully typed '{text}' into {element_description}\nResult: {result}"
             
-            return asyncio.run(type_text())
+            return StagehandManager.run_async(type_text())
         except Exception as e:
             return f"Error typing into '{element_description}': {str(e)}"
 
@@ -166,18 +200,21 @@ class ObserveToolInput(BaseModel):
 
 class ObserveTool(BaseTool):
     name: str = "Observe Page"
-    description: str = "Observes the current page and returns information about visible elements and content."
+    description: str = "Observes the page to find elements or understand page structure. Returns selector information."
     args_schema: Type[BaseModel] = ObserveToolInput
 
     def _run(self, instruction: str = "describe what you see on the page") -> str:
         """Observe the current page."""
         try:
             async def observe():
-                stagehand = await get_stagehand()
-                result = await stagehand.observe(instruction)
+                stagehand = await StagehandManager.get_stagehand()
+                page = stagehand.page
+                if page is None:
+                    return "Error: Browser page is not initialized"
+                result = await page.observe(instruction)
                 return str(result)
             
-            return asyncio.run(observe())
+            return StagehandManager.run_async(observe())
         except Exception as e:
             return f"Error observing page: {str(e)}"
 
@@ -199,12 +236,14 @@ class ScreenshotTool(BaseTool):
         """Take a screenshot and save it."""
         try:
             async def screenshot():
-                stagehand = await get_stagehand()
+                stagehand = await StagehandManager.get_stagehand()
                 page = stagehand.page
+                if page is None:
+                    return "Error: Browser page is not initialized"
                 await page.screenshot(path=filename, full_page=True)
                 return f"Screenshot saved as {filename}"
             
-            return asyncio.run(screenshot())
+            return StagehandManager.run_async(screenshot())
         except Exception as e:
             return f"Error taking screenshot: {str(e)}"
 
@@ -226,11 +265,14 @@ class PressKeyTool(BaseTool):
         """Press the specified key."""
         try:
             async def press_key():
-                stagehand = await get_stagehand()
+                stagehand = await StagehandManager.get_stagehand()
                 page = stagehand.page
+                if page is None:
+                    return "Error: Browser page is not initialized"
                 await page.keyboard.press(key)
+                await asyncio.sleep(0.5)
                 return f"Successfully pressed key: {key}"
             
-            return asyncio.run(press_key())
+            return StagehandManager.run_async(press_key())
         except Exception as e:
             return f"Error pressing key '{key}': {str(e)}"
